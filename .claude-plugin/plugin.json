@@ -1,0 +1,26 @@
+{
+  "name": "caprail",
+  "version": "0.1.0",
+  "engines": { "claude-code": ">=2.1.358" },
+  "description": "Check your personal Caprail inbox and exchange messages through your own gateway.",
+  "author": { "name": "Caprail", "url": "https://www.caprail.dev" },
+  "license": "MIT",
+  "icon": "./.claude-plugin/icon.png",
+  "privacyPolicyUrl": "https://github.com/caprail-dev/caprail-claude-code#privacy-and-security",
+  "repository": "https://github.com/caprail-dev/caprail-claude-code",
+  "userConfig": {
+    "gateway": {
+      "type": "string",
+      "required": true,
+      "title": "Your Caprail Gateway hostname",
+      "description": "Enter only your own public hostname, e.g. max.example.com. No https://, path, port or secret. Connect as owner in your browser."
+    }
+  },
+  "mcpServers": {
+    "gateway": {
+      "type": "http",
+      "url": "https://${user_config.gateway}/mcp",
+      "oauth": { "scopes": "conversations:connect" }
+    }
+  }
+}
