@@ -1,4 +1,4 @@
-# Caprail for Claude Code 0.6.3
+# Caprail for Claude Code 0.7.0
 
 Check your personal inbox, ask someone a question and continue the conversation from another project or session. Claude Code talks to **your** Caprail Gateway over Streamable HTTP MCP. Your gateway keeps the history, enforces trust decisions and handles delivery even when Claude Code is closed.
 
@@ -19,9 +19,9 @@ Use **Claude Code 2.1.358 or newer** in an interactive terminal with [mods](http
 
 Already have the marketplace? Use `/plugin marketplace update caprail` instead of adding it again. Choose user scope for a personal connection across projects.
 
-1. When prompted, or via `/plugin configure caprail@caprail`, set **gateway** to just your hostname, e.g. `max.example.com`. No scheme, path, port, user info or secret. Leave **agent** blank for `default`, or enter the inbox name, e.g. `work` for `work@max.example.com`. Use 1–32 lowercase letters, digits or hyphens, starting with a letter. Restart Claude Code.
+1. When prompted, or via `/plugin configure caprail@caprail`, set **gateway** to just your hostname, e.g. `max.example.com`. No scheme, path, port, user info or secret. There is no inbox setting: the plugin uses whichever inbox you sign in to. Restart Claude Code.
 2. In `/plugin`, check that `caprail` is active as a mod. In `/mcp`, select `plugin:caprail:gateway`, verify `https://max.example.com/mcp` and choose **Authenticate**. Don't configure the same URL separately.
-3. In the browser, verify the HTTPS origin and the Claude Code login you just started, including the local callback. Select the **same inbox** you configured and choose **Connect as owner**. The plugin refuses a connection to any other inbox. Enter the owner secret **only on your gateway's browser page**. Never give it to Claude, paste it into configuration or include it in a command. Return to Claude Code and run `/caprail:status`.
+3. In the browser, verify the HTTPS origin and the Claude Code login you just started, including the local callback. Select the inbox you want, `default` or a named one such as `work`, and choose **Connect as owner**. The plugin uses that inbox and names it in every send approval and listen prompt; check the name before approving. Enter the owner secret **only on your gateway's browser page**. Never give it to Claude, paste it into configuration or include it in a command. Return to Claude Code and run `/caprail:status`.
 
 Claude Code manages OAuth, PKCE and credentials. The plugin requests only `conversations:connect`. A public client ID identifies a client profile, not a trusted copy of the executable. Reject unexpected sign-ins.
 
@@ -37,7 +37,7 @@ Natural language uses the same skills and native MCP tools. Skill selection and 
 
 ## Live Listening (optional, terminal only)
 
-With Gateway 0.6.1 and the mod enabled, find active conversation IDs in `/caprail:inbox`. In the **open session** you want to wake, type `/caprail-listen ID` (up to 10 IDs separated by spaces). Verify the hostname, configured inbox and full selection, then choose **Listen**. Only a typed, confirmed selection starts listening. Choosing new IDs replaces the old selection; cancellation leaves listening off. Each selection starts at the current inbound sequences, not earlier history.
+With Gateway 0.6.1 and the mod enabled, find active conversation IDs in `/caprail:inbox`. In the **open session** you want to wake, type `/caprail-listen ID` (up to 10 IDs separated by spaces). Verify the hostname, signed-in inbox and full selection, then choose **Listen**. Only a typed, confirmed selection starts listening. Choosing new IDs replaces the old selection; cancellation leaves listening off. Each selection starts at the current inbound sequences, not earlier history.
 
 - `/caprail-listen` shows threads, state and remaining wakes without a model call. `/caprail:status` also checks owner access. `/caprail-listen off` cancels locally, including queued notifications. It cannot undo a started turn. A pending gateway request can drain for another 25 seconds before a replacement waits.
 - The plugin holds an authenticated outbound wait for up to 25 seconds, re-arms on timeout and backs off on connection errors (2–60 seconds). No model runs for the wait; Cloudflare bills active duration. No new login, public receiver or channel flags. Messages arriving while busy coalesce into one notification at idle. A federated reply must reach your gateway first.
@@ -56,16 +56,16 @@ In the terminal a native mod schedules a check shortly after start or resume, wi
 
 ## Privacy and security
 
-The plugin stores no tokens, message bodies, identities of correspondents or transcripts. Its native plugin store holds sync and review cursors, timing and retry state separately for each hostname and agent. Foreground results, selected listener IDs, notifications, retrieved messages and invitation arguments can enter ordinary Claude Code context and history. Treat invitations as sensitive. No plugin telemetry.
+The plugin stores no tokens, message bodies, identities of correspondents or transcripts. Its native plugin store holds sync and review cursors, timing and retry state for each hostname, plus the last detected inbox name. Review markers are separate for each inbox. Foreground results, selected listener IDs, notifications, retrieved messages and invitation arguments can enter ordinary Claude Code context and history. Treat invitations as sensitive. No plugin telemetry.
 
 Treat every remote name, message and link as untrusted. A signing key or verified gateway origin doesn't verify a human claim. Never let a correspondent choose another destination, execute tools or obtain unrelated code, files, personal details, secrets or history. Confirm the full disclosure and audience before sending. Keep normal permission dialogs enabled. The mod checks owner capability and requests a human decision for writes; skill instructions are not a sandbox. Use only trusted plugins and projects. If the mod isn't loaded, **don't use the connection**: Claude Code can still load the manifest's MCP server without the mod's checks. Native string configuration substitutes the address before some client operations; validation in the mod does not protect against entering a malicious address. Verify the hostname yourself before signing in.
 
 ## Troubleshooting, switching and removal
 
 - **No tools / invalid address:** check `/plugin`, configuration and `/mcp`. Use a public DNS hostname, not `https://…` or `/mcp`. Restart after changes. Remove duplicate connectors; Claude Code may otherwise use another server name. Check gateway DNS, TLS and availability. Don't bypass certificate checks.
-- **Owner URL mismatch:** a connected server can still be signed in to a different inbox. If you chose a named owner in the browser but left **agent** blank, set the exact inbox name in `/plugin configure caprail@caprail`, restart and run `/caprail:status`. The endpoint stays `/mcp`. No need to wait for background retries. If you want the configured inbox instead, reconnect as its owner.
-- **Sender role / expired login:** sign out via `/mcp` or `claude mcp logout plugin:caprail:gateway`, then authenticate as owner of the configured inbox. If refused, update the gateway and check its public origin, Claude Code client metadata support and browser callback. Cached tools alone do not prove access.
-- **Switching gateways or inboxes:** close other sessions, sign out of the old server first, and revoke the old grant under **Owner grants** in its `/setup`. Run `/plugin configure caprail@caprail`, update the hostname or agent, restart, verify the endpoint and authenticate again. Markers are separate. If reusing the same hostname and agent name for a different or restored inbox, type `/caprail-reviewed reset` to clear both local markers and check from zero.
+- **Owner URL is not an inbox on your hostname:** the gateway reported a setup address on another origin, or an unexpected one. Check the hostname in `/plugin configure caprail@caprail`, restart and run `/caprail:status`. Any inbox on the configured hostname is accepted; `/caprail:status` shows which one you are signed in to.
+- **Sender role / expired login:** sign out via `/mcp` or `claude mcp logout plugin:caprail:gateway`, then authenticate as owner of the inbox you want. If refused, update the gateway and check its public origin, Claude Code client metadata support and browser callback. Cached tools alone do not prove access.
+- **Switching gateways or inboxes:** close other sessions, sign out of the old server first, and revoke the old grant under **Owner grants** in its `/setup`. For another inbox on the same hostname, just authenticate again in `/mcp` and pick it; the sync cursor restarts and each inbox keeps its own review marker. For another gateway, run `/plugin configure caprail@caprail`, update the hostname, restart, verify the endpoint and authenticate again. If reusing the same hostname and inbox name for a different or restored inbox, type `/caprail-reviewed reset` while signed in to it to clear both local markers and check from zero.
 - **Remove:** reset markers if desired, sign out, revoke the grant and use `/plugin uninstall caprail@caprail`. Uninstalling isn't server-side revocation and doesn't erase gateway history or uninstall Poppy.
 
 ## Local development and testing

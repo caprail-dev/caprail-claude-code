@@ -46,7 +46,7 @@ async function session(terminal = true, options = {}) {
       },
     },
     command: { register() {} }, store: { delete() {} },
-    ui: { ask: async () => state.ask ? state.ask() : state.answer, toast() {}, status() {} },
+    ui: { ask: async text => { state.asked = text; return state.ask ? state.ask() : state.answer }, toast() {}, status() {} },
     session: { info: async () => ({ state: { status: state.status } }) },
     mcp: {
       connect: async () => ({ isConnected: true, server: 'plugin:caprail:gateway' }),
@@ -89,25 +89,25 @@ async function session(terminal = true, options = {}) {
   return state
 }
 
-test('tools and listening require the exact configured owner inbox', async () => {
-  for (const options of [{}, { agent: '' }, { agent: 'default' }, { agent: 'other' }, { agent: 'work' }]) {
+test('tools and listening follow the signed-in inbox on the configured hostname', async () => {
+  // A leftover agent option from before 0.7.0 is ignored.
+  for (const options of [{}, { agent: 'other' }]) {
     const s = await session(true, options)
-    const isDefault = !options.agent || options.agent === 'default'
-    assert.equal(await s.check('get_conversation'), isDefault ? 'allow' : 'deny')
-    s.setupUrl += '?agent=work'
-    const matches = options.agent === 'work'
-    assert.equal(await s.check('get_conversation'), matches ? 'allow' : 'deny')
-    assert.equal(await s.check('send_message'), matches ? 'ask' : 'deny')
-    const status = await s.listen(id)
-    assert.match(status, matches ? /work.*connected/ : /not started/)
-    assert.equal(s.waits.length, matches ? 1 : 0)
-    if (matches) {
-      s.wait = () => { throw Error('offline') }
-      await s.tick()
-      s.wait = null
-      await s.tick(2000)
-      assert.match(await s.listen(), /connected/)
-    }
+    assert.equal(await s.check('get_conversation'), 'allow')
+    s.setupUrl = 'https://other.test/setup'
+    assert.equal(await s.check('get_conversation'), 'deny')
+    assert.match(await s.listen(id), /not started/)
+    s.setupUrl = 'https://gateway.test/setup?agent=work'
+    assert.equal(await s.check('get_conversation'), 'allow')
+    assert.equal(await s.check('send_message'), 'ask')
+    assert.match(await s.listen(id), /work.*connected/)
+    assert.match(s.asked, /gateway\.test, work inbox/)
+    assert.equal(s.waits.length, 1)
+    s.wait = () => { throw Error('offline') }
+    await s.tick()
+    s.wait = null
+    await s.tick(2000)
+    assert.match(await s.listen(), /connected/)
   }
 })
 

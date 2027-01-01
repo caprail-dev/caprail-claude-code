@@ -62,7 +62,7 @@ test('terminal startup returns before checking; poll pages never mark reviewed o
   await clock.advance(300_000)
   expect(calls.slice(-2)).toEqual([probe, list(9)])
   expect(saved.get(review)).toBe(2)
-  expect(saved.get(sync)).toEqual({ cursor: 9, checked: 360_000, failures: 0, next: 660_000 })
+  expect(saved.get(sync)).toEqual({ agent: 'default', cursor: 9, checked: 360_000, failures: 0, next: 660_000 })
   expect([...new Set(status)]).toEqual(['Activity · /caprail:inbox'])
 })
 
@@ -131,31 +131,52 @@ test('only the owner can read and approved writes require a destination and perm
   expect(calls).toEqual(Array(10).fill(probe))
 })
 
-test('a named inbox cannot use the default owner markers or tools', { options }, async ($, on) => {
-  const { clock, calls, saved, pages } = session(on, { [review]: 4 })
-  pages.push(named, named)
+test('a named login is accepted without configuration and never reuses the default cursor or marker', { options }, async ($, on) => {
+  const { clock, calls, saved, pages } = session(on, { [sync]: { cursor: 9, failures: 0 }, [review]: 4 })
+  pages.push(named, feed(5), named)
   on('tool.check', () => ({ decision: 'allow' }))
   await $.session.start(terminal)
   await clock.advance(3000)
-  expect((await $.tool.check({ tool: prefix + 'get_conversation', input: {} })).decision).toBe('deny')
-  expect(calls).toEqual([probe, probe])
+  const asked = await $.tool.check({ tool: prefix + 'send_message', input: {}, tool_use_id: 'call', approver: 'person' })
+  expect(asked.decision).toBe('ask')
+  expect(asked.reason).toContain('work inbox on max.example.com')
+  expect(calls).toEqual([probe, list(0), probe])
   expect(saved.get(review)).toBe(4)
-  expect(saved.get(sync).cursor).toBe(0)
+  expect(saved.get(sync)).toMatchObject({ agent: 'work', cursor: 5 })
 })
 
-test('foreground checks explain an inbox mismatch and recover during poll backoff', { options: { ...options, agent: 'default' } }, async ($, on) => {
+test('switching inbox mid-session voids the listing and restarts the sync cursor', { options }, async ($, on) => {
+  const { clock, calls, saved, pages } = session(on, { [sync]: { agent: 'work', cursor: 7, failures: 0 } })
+  on('tool.check', () => ({ decision: 'allow' }))
+  on('tool.call', () => ({ result: {}, text: JSON.stringify(feed(2)) }))
+  const check = () => $.tool.check({ tool: prefix + 'list_conversations', input: {} })
+  await $.session.start(terminal)
+  // The test kit runs the permission check, and so the owner probe, inside tool.call.
+  pages.push(named, owner, owner, feed(3))
+  await $.tool.call({ tool: prefix + 'list_conversations', after: 0 })
+  await check()
+  const answer = await $.command.run({ command: 'caprail-reviewed', args: '2', origin: { kind: 'composer' } })
+  expect(answer.text).toContain('Run /caprail:inbox')
+  expect(saved.has(review + ':work')).toBe(false)
+  await clock.advance(3000)
+  expect(calls.slice(-2)).toEqual([probe, list(0)])
+  expect(saved.get(sync)).toMatchObject({ agent: 'default', cursor: 3 })
+})
+
+test('foreground checks explain a hostname mismatch and recover during poll backoff', { options }, async ($, on) => {
   const state = { cursor: 0, failures: 4, next: 1_920_000 }
   const { calls, pages, saved } = session(on, { [sync]: state })
   on('tool.check', () => ({ decision: 'allow' }))
   await $.session.start(terminal)
   for (const tool of ['list_conversations', 'get_pending_requests']) {
-    pages.push(named, owner)
+    pages.push({ ...owner, setupUrl: 'https://other.example/setup?agent=work' }, owner)
     const check = () => $.tool.check({ tool: prefix + tool, input: { after: 0 } })
     const denied = await check()
     expect(denied.decision).toBe('deny')
-    expect(denied.reason).toContain('default inbox')
+    expect(denied.reason).toContain('not an inbox on max.example.com')
     expect(denied.reason).toContain('/plugin configure caprail@caprail')
     expect(denied.reason).not.toContain('work')
+    expect(denied.reason).not.toContain('other.example')
     expect((await check()).decision).toBe('allow')
   }
   expect(calls).toEqual([probe, probe, probe, probe])
@@ -195,9 +216,9 @@ test('default owner accepts both setup URLs without an agent option', { options 
   }
 })
 
-test('named owner checks and reviews only its own feed', { options: { ...options, agent: 'work' } }, async ($, on) => {
+test('named owner checks and reviews only its own feed', { options }, async ($, on) => {
   const { clock, calls, saved, pages } = session(on, {
-    [sync]: { cursor: 9 }, [review]: 8, [sync + ':work']: { cursor: 3, failures: 0 }, [review + ':work']: 2,
+    [sync]: { agent: 'work', cursor: 3, failures: 0 }, [review]: 8, [review + ':work']: 2,
   })
   pages.push(named, feed(4), named)
   on('tool.check', () => ({ decision: 'allow' }))
@@ -205,26 +226,25 @@ test('named owner checks and reviews only its own feed', { options: { ...options
   await $.session.start(terminal)
   await clock.advance(3000)
   expect(calls).toEqual([probe, list(3)])
-  expect(saved.get(sync + ':work').cursor).toBe(4)
-  expect(saved.get(sync)).toEqual({ cursor: 9 })
+  expect(saved.get(sync).cursor).toBe(4)
   for (const skill of ['ask', 'inbox', 'pending', 'reply', 'status']) {
     const { text } = await $.skill.prompt({ skill: 'caprail:' + skill, text: 'skill', pluginName: 'caprail' })
-    expect(text).toContain('Agent: work')
+    expect(text).toContain('inbox: work')
     if (skill === 'status') expect(text).toContain('review cursor: 2')
   }
   const check = () => $.tool.check({ tool: prefix + 'get_conversation', input: {} })
   expect((await check()).decision).toBe('allow')
   pages.push({ setupUrl: named.setupUrl })
   expect((await check()).decision).toBe('deny')
-  for (const setupUrl of [owner.setupUrl, owner.setupUrl + '?agent=default', owner.setupUrl + '?agent=other',
-    named.setupUrl + '&extra=1', 'https://other.example/setup?agent=work']) {
+  for (const setupUrl of [owner.setupUrl + '?agent=', owner.setupUrl + '?agent=Work', owner.setupUrl + '?agent=1work',
+    owner.setupUrl + '?agent=' + 'a'.repeat(33), owner.setupUrl + '/', named.setupUrl + '&extra=1', 'https://other.example/setup?agent=work']) {
     pages.push({ ...owner, setupUrl })
     const denied = await check()
     expect(denied.decision).toBe('deny')
-    expect(denied.reason).toContain('work')
+    expect(denied.reason).toContain('not an inbox')
   }
   await $.command.run({ command: 'caprail-reviewed', args: 'reset', origin: { kind: 'composer' } })
-  expect([...saved.keys()]).toEqual([sync, review])
+  expect([...saved.keys()]).toEqual([review])
 })
 
 test('deny unknown tools and non-origin destinations even with a person present', { options }, async ($, on) => {
@@ -267,8 +287,7 @@ test('timeout backs off; late response does not move the cursor', { options }, a
 })
 
 const invalidHosts = ['https://max.example', 'user@host.example', 'max.example/mcp', 'host.example:8080', '127.0.0.1', 'invalid', 'metadata.example', 'host.local', 'bad-.example', 'max.example#fragment', 'a.example?secret', 'a.example\n']
-const invalidAgents = ['Work', '1work', 'work_team', 'work ', 'a'.repeat(33)]
-for (const config of [...invalidHosts.map(gateway => ({ gateway })), ...invalidAgents.map(agent => ({ ...options, agent }))]) {
+for (const config of invalidHosts.map(gateway => ({ gateway }))) {
   test('invalid configuration stays idle: ' + JSON.stringify(config), { options: config }, async ($, on) => {
     const { clock, calls, saved } = session(on)
     on('tool.check', () => ({ decision: 'allow' }))
