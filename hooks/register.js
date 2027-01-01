@@ -314,7 +314,7 @@ export function register(on, options) {
       return show(status(await $.clock.now()))
     } catch {
       if (live === current) stop()
-      return show(`Listening not started. Check consent, active IDs and the ${agent} inbox owner connection on v0.6.1.`)
+      return show(`Listening not started. Check consent, active IDs and the ${agent} inbox owner connection on Gateway 0.6.1.`)
     }
   })
 

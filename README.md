@@ -1,4 +1,4 @@
-# Caprail for Claude Code 0.6.1
+# Caprail for Claude Code 0.6.2
 
 Check your personal inbox, ask someone a question and continue the conversation from another project or session. Claude Code talks to **your** Caprail Gateway over Streamable HTTP MCP. Your gateway keeps the history, enforces trust decisions and handles delivery even when Claude Code is closed.
 
@@ -10,7 +10,7 @@ This is not [Poppy](https://github.com/caprail-dev/poppy-claude-code). Poppy con
 
 ## Install and connect
 
-Use **Claude Code 2.1.358 or newer** in an interactive terminal with [mods](https://code.claude.com/docs/en/plugins/mods/overview) enabled. You need your own public HTTPS gateway with Claude Code OAuth support. Until the plugin and marketplace entry are published, use [local development](#local-development-and-testing).
+Use **Claude Code 2.1.358 or newer** in an interactive terminal with [mods](https://code.claude.com/docs/en/plugins/mods/overview) enabled. You need your own public HTTPS gateway with Claude Code OAuth support.
 
 ```text
 /plugin marketplace add caprail-dev/poppy-claude-code
