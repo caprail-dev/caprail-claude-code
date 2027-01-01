@@ -1,4 +1,4 @@
-# Caprail for Claude Code 0.6.2
+# Caprail for Claude Code 0.6.3
 
 Check your personal inbox, ask someone a question and continue the conversation from another project or session. Claude Code talks to **your** Caprail Gateway over Streamable HTTP MCP. Your gateway keeps the history, enforces trust decisions and handles delivery even when Claude Code is closed.
 
