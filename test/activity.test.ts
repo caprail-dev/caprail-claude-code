@@ -143,6 +143,48 @@ test('a named inbox cannot use the default owner markers or tools', { options },
   expect(saved.get(sync).cursor).toBe(0)
 })
 
+test('foreground checks explain an inbox mismatch and recover during poll backoff', { options: { ...options, agent: 'default' } }, async ($, on) => {
+  const state = { cursor: 0, failures: 4, next: 1_920_000 }
+  const { calls, pages, saved } = session(on, { [sync]: state })
+  on('tool.check', () => ({ decision: 'allow' }))
+  await $.session.start(terminal)
+  for (const tool of ['list_conversations', 'get_pending_requests']) {
+    pages.push(named, owner)
+    const check = () => $.tool.check({ tool: prefix + tool, input: { after: 0 } })
+    const denied = await check()
+    expect(denied.decision).toBe('deny')
+    expect(denied.reason).toContain('default inbox')
+    expect(denied.reason).toContain('/plugin configure caprail@caprail')
+    expect(denied.reason).not.toContain('work')
+    expect((await check()).decision).toBe('allow')
+  }
+  expect(calls).toEqual([probe, probe, probe, probe])
+  expect(saved.get(sync)).toEqual(state)
+})
+
+test('owner check failures stay distinct without disclosing remote data', { options }, async ($, on) => {
+  const { pages, connection, clock } = session(on)
+  on('tool.check', () => ({ decision: 'allow' }))
+  await $.session.start({ ...terminal, isInteractive: false, surface: null })
+  const denied = async reason => {
+    const answer = await $.tool.check({ tool: prefix + 'list_conversations', input: {} })
+    expect(answer.decision).toBe('deny')
+    expect(answer.reason).toContain(reason)
+    expect(answer.reason).not.toContain('PRIVATE')
+  }
+  connection.server = 'PRIVATE'
+  await denied('connector')
+  connection.server = server
+  pages.push(() => ({ value: { isError: true, content: [{ type: 'text', text: 'PRIVATE' }] } }),
+    () => { throw Error('PRIVATE') }, () => ({ value: { content: [{ type: 'text', text: 'PRIVATE' }] } }),
+    { setupUrl: owner.setupUrl, requests: 'PRIVATE' }, async () => { await clock.advance(11_000); return result(owner) })
+  await denied('probe failed')
+  await denied('probe failed')
+  await denied('malformed')
+  await denied('malformed')
+  await denied('timed out')
+})
+
 test('default owner accepts both setup URLs without an agent option', { options }, async ($, on) => {
   const { pages } = session(on)
   pages.push(owner, { ...owner, setupUrl: owner.setupUrl + '?agent=default' })

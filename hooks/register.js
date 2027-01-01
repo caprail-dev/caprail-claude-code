@@ -22,11 +22,17 @@ function cursor(page, after) {
   return page.cursor
 }
 
+// Only locally authored diagnostics may reach the permission prompt.
+class CheckFailure extends Error {}
+
 // Native MCP owns cancellation. Stop waiting locally; never commit a late result.
 async function bounded($, read, ms = 10_000) {
   let timer, expired = false
   const deadline = new Promise((_, reject) => {
-    timer = $.clock.after(ms, () => { expired = true; reject(Error()) })
+    timer = $.clock.after(ms, () => {
+      expired = true
+      reject(new CheckFailure('Caprail check timed out. Check gateway availability and retry.'))
+    })
   })
   try { return await Promise.race([read(() => { if (expired) throw Error() }), deadline]) }
   finally { timer.cancel() }
@@ -39,10 +45,19 @@ async function connected($) {
 
 async function owner($, host, agent) {
   // Owner-only capability. The high cursor avoids fetching introductions.
-  const probe = data(await $.mcp.call(server, 'get_pending_requests', { after: Number.MAX_SAFE_INTEGER }))
+  const result = await $.mcp.call(server, 'get_pending_requests', { after: Number.MAX_SAFE_INTEGER })
+  if (result?.isError) throw Error()
+  let probe
+  try { probe = data(result) } catch { /* Invalid MCP payload. */ }
+  if (typeof probe?.setupUrl !== 'string' || !Array.isArray(probe.requests)) {
+    throw new CheckFailure('Caprail owner probe returned a malformed response. Check the gateway version.')
+  }
   const setup = `https://${host}/setup`
   const matches = probe.setupUrl === `${setup}?agent=${agent}` || (agent === 'default' && probe.setupUrl === setup)
-  if (!matches || !Array.isArray(probe.requests)) throw Error()
+  if (!matches) {
+    throw new CheckFailure(`Owner URL does not match the ${agent} inbox at ${host}. ` +
+      'Set the matching hostname and agent in /plugin configure caprail@caprail and restart, or reconnect in /mcp as the configured owner.')
+  }
   return probe.connectionId
 }
 
@@ -108,7 +123,6 @@ export function register(on, options) {
   const name = options.agent === undefined || options.agent === '' ? 'default' : options.agent
   const agent = typeof name === 'string' && /^[a-z][a-z0-9-]{0,31}$/.test(name) ? name : null
   const host = agent && validHost(options.gateway) ? options.gateway.toLowerCase() : null
-  const reconnect = `Check /mcp → plugin:caprail:gateway, sign out and reconnect as the ${agent} inbox owner. Check gateway availability and remove duplicate entries.`
   const key = agent === 'default' ? `owner:${host}` : `owner:${host}:${agent}`
   const reviewedKey = `reviewed:${key}`
   let interactive = false
@@ -408,15 +422,20 @@ export function register(on, options) {
     }
     try {
       const connection = await bounded($, async check => {
-        if (!await connected($)) throw Error()
+        if (!await connected($).catch(() => false)) {
+          throw new CheckFailure(`Expected connector unavailable. Check /mcp → ${server} and remove duplicate entries.`)
+        }
         check()
         return owner($, host, agent)
       })
       if (job && (job !== wakeTurn || live !== job.current || connection !== live.expectedConnection)) {
         if (live === job.current) stop()
-        return { decision: 'deny', reason: reconnect }
+        return { decision: 'deny', reason: 'Caprail listener connection changed. Check /caprail:status before listening again.' }
       }
-    } catch { return { decision: 'deny', reason: reconnect } }
+    } catch (error) {
+      return { decision: 'deny', reason: error instanceof CheckFailure ? error.message :
+        `Caprail owner probe failed. Check gateway availability and /mcp → ${server} for ${agent} owner access.` }
+    }
     if (['get_pending_requests', 'list_conversations', 'get_conversation'].includes(tool)) return rule
     if (!['start_conversation', 'send_message', 'close_conversation'].includes(tool)) {
       return { decision: 'deny', reason: 'Unsupported Caprail tool.' }
@@ -430,7 +449,7 @@ export function register(on, options) {
       return { decision: 'deny', reason: 'Caprail writes require your approval in the main interactive session.' }
     }
     return { decision: 'ask', reason: 'Confirm the Caprail destination and exact disclosure or irreversible action.' }
-  }).catch(() => ({ decision: 'deny', reason: reconnect }))
+  }).catch(() => ({ decision: 'deny', reason: 'Caprail permission check failed. Check /mcp and plugin configuration.' }))
 
   // Only a contiguous foreground listing can offer a review marker, never a timer.
   on('tool.call', { tool: 'mcp__plugin_caprail_gateway__list_conversations' }, async ($, e, next) => {
