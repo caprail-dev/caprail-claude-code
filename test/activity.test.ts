@@ -6,6 +6,7 @@ const server = 'plugin:caprail:gateway'
 const prefix = 'mcp__plugin_caprail_gateway__'
 const terminal = { surface: 'terminal', isInteractive: true, cwd: '/work' } as const
 const owner = { setupUrl: `https://${host}/setup`, requests: [] }
+const named = { ...owner, setupUrl: owner.setupUrl + '?agent=work' }
 const feed = (cursor, hasMore = false) => ({ conversations: [{ untrusted: { reason: 'NEVER PRINT THIS' } }], cursor, hasMore })
 const result = page => ({ value: { content: [{ type: 'text', text: JSON.stringify(page) }], isError: false } })
 
@@ -132,7 +133,6 @@ test('only the owner can read and approved writes require a destination and perm
 
 test('a named inbox cannot use the default owner markers or tools', { options }, async ($, on) => {
   const { clock, calls, saved, pages } = session(on, { [review]: 4 })
-  const named = { ...owner, setupUrl: owner.setupUrl + '?agent=work' }
   pages.push(named, named)
   on('tool.check', () => ({ decision: 'allow' }))
   await $.session.start(terminal)
@@ -141,6 +141,48 @@ test('a named inbox cannot use the default owner markers or tools', { options },
   expect(calls).toEqual([probe, probe])
   expect(saved.get(review)).toBe(4)
   expect(saved.get(sync).cursor).toBe(0)
+})
+
+test('default owner accepts both setup URLs without an agent option', { options }, async ($, on) => {
+  const { pages } = session(on)
+  pages.push(owner, { ...owner, setupUrl: owner.setupUrl + '?agent=default' })
+  on('tool.check', () => ({ decision: 'allow' }))
+  await $.session.start(terminal)
+  for (const tool of ['get_conversation', 'get_pending_requests']) {
+    expect((await $.tool.check({ tool: prefix + tool, input: {} })).decision).toBe('allow')
+  }
+})
+
+test('named owner checks and reviews only its own feed', { options: { ...options, agent: 'work' } }, async ($, on) => {
+  const { clock, calls, saved, pages } = session(on, {
+    [sync]: { cursor: 9 }, [review]: 8, [sync + ':work']: { cursor: 3, failures: 0 }, [review + ':work']: 2,
+  })
+  pages.push(named, feed(4), named)
+  on('tool.check', () => ({ decision: 'allow' }))
+  on('skill.prompt', ($, e) => ({ text: e.text }))
+  await $.session.start(terminal)
+  await clock.advance(3000)
+  expect(calls).toEqual([probe, list(3)])
+  expect(saved.get(sync + ':work').cursor).toBe(4)
+  expect(saved.get(sync)).toEqual({ cursor: 9 })
+  for (const skill of ['ask', 'inbox', 'pending', 'reply', 'status']) {
+    const { text } = await $.skill.prompt({ skill: 'caprail:' + skill, text: 'skill', pluginName: 'caprail' })
+    expect(text).toContain('Agent: work')
+    if (skill === 'status') expect(text).toContain('review cursor: 2')
+  }
+  const check = () => $.tool.check({ tool: prefix + 'get_conversation', input: {} })
+  expect((await check()).decision).toBe('allow')
+  pages.push({ setupUrl: named.setupUrl })
+  expect((await check()).decision).toBe('deny')
+  for (const setupUrl of [owner.setupUrl, owner.setupUrl + '?agent=default', owner.setupUrl + '?agent=other',
+    named.setupUrl + '&extra=1', 'https://other.example/setup?agent=work']) {
+    pages.push({ ...owner, setupUrl })
+    const denied = await check()
+    expect(denied.decision).toBe('deny')
+    expect(denied.reason).toContain('work')
+  }
+  await $.command.run({ command: 'caprail-reviewed', args: 'reset', origin: { kind: 'composer' } })
+  expect([...saved.keys()]).toEqual([sync, review])
 })
 
 test('deny unknown tools and non-origin destinations even with a person present', { options }, async ($, on) => {
@@ -182,9 +224,12 @@ test('timeout backs off; late response does not move the cursor', { options }, a
   expect(status).toEqual([undefined])
 })
 
-for (const gateway of ['https://max.example', 'user@host.example', 'max.example/mcp', 'host.example:8080', '127.0.0.1', 'invalid', 'metadata.example', 'host.local', 'bad-.example', 'max.example#fragment', 'a.example?secret', 'a.example\n']) {
-  test('invalid hostname stays idle: ' + JSON.stringify(gateway), { options: { gateway } }, async ($, on) => {
+const invalidHosts = ['https://max.example', 'user@host.example', 'max.example/mcp', 'host.example:8080', '127.0.0.1', 'invalid', 'metadata.example', 'host.local', 'bad-.example', 'max.example#fragment', 'a.example?secret', 'a.example\n']
+const invalidAgents = ['Work', '1work', 'work_team', 'work ', 'a'.repeat(33)]
+for (const config of [...invalidHosts.map(gateway => ({ gateway })), ...invalidAgents.map(agent => ({ ...options, agent }))]) {
+  test('invalid configuration stays idle: ' + JSON.stringify(config), { options: config }, async ($, on) => {
     const { clock, calls, saved } = session(on)
+    on('tool.check', () => ({ decision: 'allow' }))
     await $.session.start(terminal)
     await clock.advance(30_000)
     expect((await $.tool.check({ tool: prefix + 'get_conversation', input: {} })).decision).toBe('deny')

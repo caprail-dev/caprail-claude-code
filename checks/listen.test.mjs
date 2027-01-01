@@ -10,12 +10,12 @@ const prefix = 'mcp__plugin_caprail_gateway__'
 const connectionId = 'a'.repeat(64)
 
 // Model the terminal's consent dialog and the prompt queue separately from the Mods test kit.
-async function session(terminal = true) {
+async function session(terminal = true, options = {}) {
   const hooks = new Map(), timers = new Set(), waits = [], prompts = []
   register((name, match, fn) => {
     hooks.set(match.command ?? (match.tool ? name + ':' + match.tool : name), fn ?? match)
     return { catch() {} }
-  }, { gateway: 'gateway.test' })
+  }, { gateway: 'gateway.test', ...options })
   const fire = (name, event = {}, origin = engine, next = async () => ({ decision: 'allow' })) =>
     hooks.get(name)($, event, Object.assign(next, { origin }))
   const listen = async (args = '', kind = 'composer', caller) =>
@@ -23,7 +23,7 @@ async function session(terminal = true) {
   const check = async (tool, input = {}, origin) => (await fire('tool.check', {
     tool: prefix + tool, input, tool_use_id: 'call', approver: 'person',
   }, origin)).decision
-  const state = { now: 0, status: 'idle', seq: 5, answer: 'Listen', connectionId, waits, prompts, listen, check, fire }
+  const state = { setupUrl: 'https://gateway.test/setup', now: 0, status: 'idle', seq: 5, answer: 'Listen', connectionId, waits, prompts, listen, check, fire }
   state.complete = (reason = 'answer') => fire('turn.complete', { reason, turnId: 'main' })
   state.read = async (after, seq, hasMore = false) => {
     const tool = prefix + 'get_conversation'
@@ -52,7 +52,7 @@ async function session(terminal = true) {
       connect: async () => ({ isConnected: true, server: 'plugin:caprail:gateway' }),
       async call(server, tool, args) {
         if (tool === 'get_pending_requests') return { structuredContent: {
-          setupUrl: 'https://gateway.test/setup', requests: [], connectionId: state.connectionId,
+          setupUrl: state.setupUrl, requests: [], connectionId: state.connectionId,
         } }
         assert.equal(tool, 'wait_for_messages')
         assert.equal(await check(tool, args, plugin), 'allow')
@@ -88,6 +88,28 @@ async function session(terminal = true) {
   state.stopped = () => assert.equal(timers.size, 0)
   return state
 }
+
+test('tools and listening require the exact configured owner inbox', async () => {
+  for (const options of [{}, { agent: '' }, { agent: 'default' }, { agent: 'other' }, { agent: 'work' }]) {
+    const s = await session(true, options)
+    const isDefault = !options.agent || options.agent === 'default'
+    assert.equal(await s.check('get_conversation'), isDefault ? 'allow' : 'deny')
+    s.setupUrl += '?agent=work'
+    const matches = options.agent === 'work'
+    assert.equal(await s.check('get_conversation'), matches ? 'allow' : 'deny')
+    assert.equal(await s.check('send_message'), matches ? 'ask' : 'deny')
+    const status = await s.listen(id)
+    assert.match(status, matches ? /work.*connected/ : /not started/)
+    assert.equal(s.waits.length, matches ? 1 : 0)
+    if (matches) {
+      s.wait = () => { throw Error('offline') }
+      await s.tick()
+      s.wait = null
+      await s.tick(2000)
+      assert.match(await s.listen(), /connected/)
+    }
+  }
+})
 
 test('only a typed, confirmed terminal selection can start a listener', async () => {
   const s = await session()

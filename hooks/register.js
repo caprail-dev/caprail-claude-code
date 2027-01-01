@@ -1,7 +1,6 @@
 const server = 'plugin:caprail:gateway'
 const prefix = 'mcp__plugin_caprail_gateway__'
-const configure = 'Use /plugin configure caprail@caprail with only your own hostname (max.example.com), then restart.'
-const reconnect = 'Check /mcp → plugin:caprail:gateway and reconnect as the default inbox owner. Check gateway availability and remove duplicate entries.'
+const configure = 'Use /plugin configure caprail@caprail with your own hostname (max.example.com) and optional agent name (blank for default), then restart.'
 const minute = 60_000
 
 function validHost(host) {
@@ -38,11 +37,12 @@ async function connected($) {
   return connection.isConnected && connection.server === server
 }
 
-async function owner($, host) {
+async function owner($, host, agent) {
   // Owner-only capability. The high cursor avoids fetching introductions.
   const probe = data(await $.mcp.call(server, 'get_pending_requests', { after: Number.MAX_SAFE_INTEGER }))
   const setup = `https://${host}/setup`
-  if (![setup, setup + '?agent=default'].includes(probe.setupUrl) || !Array.isArray(probe.requests)) throw Error()
+  const matches = probe.setupUrl === `${setup}?agent=${agent}` || (agent === 'default' && probe.setupUrl === setup)
+  if (!matches || !Array.isArray(probe.requests)) throw Error()
   return probe.connectionId
 }
 
@@ -71,7 +71,7 @@ async function snapshot($, live, timeoutMs) {
   return ranges
 }
 
-async function poll($, host, key, reviewedKey) {
+async function poll($, host, agent, key, reviewedKey) {
   try {
     const now = await $.clock.now()
     const held = await $.store.get(key, { isVersioned: true })
@@ -89,7 +89,7 @@ async function poll($, host, key, reviewedKey) {
     let update
     try {
       const page = await bounded($, async check => {
-        await owner($, host)
+        await owner($, host, agent)
         check()
         return data(await $.mcp.call(server, 'list_conversations', { after: state.cursor }))
       })
@@ -105,8 +105,11 @@ async function poll($, host, key, reviewedKey) {
 }
 
 export function register(on, options) {
-  const host = validHost(options.gateway) ? options.gateway.toLowerCase() : null
-  const key = `owner:${host}`
+  const name = options.agent === undefined || options.agent === '' ? 'default' : options.agent
+  const agent = typeof name === 'string' && /^[a-z][a-z0-9-]{0,31}$/.test(name) ? name : null
+  const host = agent && validHost(options.gateway) ? options.gateway.toLowerCase() : null
+  const reconnect = `Check /mcp → plugin:caprail:gateway, sign out and reconnect as the ${agent} inbox owner. Check gateway availability and remove duplicate entries.`
+  const key = agent === 'default' ? `owner:${host}` : `owner:${host}:${agent}`
   const reviewedKey = `reviewed:${key}`
   let interactive = false
   let listing
@@ -127,7 +130,7 @@ export function register(on, options) {
 
   function status(now) {
     const state = live ? `${live.state}: ${live.threads.map(t => t.id).join(', ')}` : 'off'
-    return `${host} (default) · Listening ${state}. ${remaining(now)}/30 wakes left this hour. Auto-replies blocked; every send needs approval.`
+    return `${host} (${agent}) · Listening ${state}. ${remaining(now)}/30 wakes left this hour. Auto-replies blocked; every send needs approval.`
   }
 
   on('session.state', ($, e, next) => {
@@ -234,12 +237,12 @@ export function register(on, options) {
     stop()
     const current = live = { threads: ids.map(id => ({ id })), state: 'confirming', failures: 0 }
     try {
-      const answer = await $.ui.ask(`Wake only this open session (up to 30 model turns/hour, no automatic sends) for new messages on ${host}, default inbox, threads ${ids.join(', ')}?`, ['Cancel', 'Listen'])
+      const answer = await $.ui.ask(`Wake only this open session (up to 30 model turns/hour, no automatic sends) for new messages on ${host}, ${agent} inbox, threads ${ids.join(', ')}?`, ['Cancel', 'Listen'])
       if (live !== current || answer !== 'Listen') throw Error()
       current.expectedConnection = await bounded($, async check => {
         if (!await connected($)) throw Error()
         check()
-        return owner($, host)
+        return owner($, host, agent)
       })
       if (live !== current || !/^[a-f0-9]{64}$/.test(current.expectedConnection)) throw Error()
       const baseline = await snapshot($, current, 0)
@@ -261,7 +264,7 @@ export function register(on, options) {
           if (current.failures) {
             if (!await connected($)) throw Error()
             if (live !== current) return
-            const connection = await bounded($, () => owner($, host))
+            const connection = await bounded($, () => owner($, host, agent))
             if (live !== current) return
             if (connection !== current.expectedConnection) return stop()
           }
@@ -311,7 +314,7 @@ export function register(on, options) {
       return show(status(await $.clock.now()))
     } catch {
       if (live === current) stop()
-      return show('Listening not started. Check consent, active IDs and the default owner connection on v0.6.1.')
+      return show(`Listening not started. Check consent, active IDs and the ${agent} inbox owner connection on v0.6.1.`)
     }
   })
 
@@ -324,8 +327,8 @@ export function register(on, options) {
     if (interactive && host) {
       if (terminal) await $.command.register({ name: 'caprail-listen', argumentHint: '[ID … | retry | off]', immediate: true, isTerminalOnly: true,
         description: 'Show, replace or stop this session’s live Caprail selection' })
-      $.clock.after(3000, () => poll($, host, key, reviewedKey))
-      $.clock.every(30_000, () => poll($, host, key, reviewedKey))
+      $.clock.after(3000, () => poll($, host, agent, key, reviewedKey))
+      $.clock.every(30_000, () => poll($, host, agent, key, reviewedKey))
       await $.command.register({ name: 'caprail-reviewed', argumentHint: '<cursor|reset>',
         description: 'Mark the Caprail inbox through a cursor you reviewed in this session' })
     }
@@ -343,7 +346,7 @@ export function register(on, options) {
   })
   on('classic.SessionStart', ($, e, next) => {
     if (['resume', 'clear', 'fork'].includes(e.source)) stop()
-    if (interactive && host && e.source === 'resume') $.clock.after(3000, () => poll($, host, key, reviewedKey))
+    if (interactive && host && e.source === 'resume') $.clock.after(3000, () => poll($, host, agent, key, reviewedKey))
     return next(e)
   })
 
@@ -407,7 +410,7 @@ export function register(on, options) {
       const connection = await bounded($, async check => {
         if (!await connected($)) throw Error()
         check()
-        return owner($, host)
+        return owner($, host, agent)
       })
       if (job && (job !== wakeTurn || live !== job.current || connection !== live.expectedConnection)) {
         if (live === job.current) stop()
@@ -469,15 +472,17 @@ export function register(on, options) {
     return show(`Reviewed through ${through} on ${host}. No read receipt sent.`)
   })
 
-  on('skill.prompt', { skill: /^(caprail:)?(inbox|status)$/ }, async ($, e, next) => {
+  on('skill.prompt', { skill: /^(caprail:)?(ask|inbox|pending|reply|status)$/ }, async ($, e, next) => {
     const result = await next(e)
     if (e.pluginName !== 'caprail') return result
     if (!host) return { text: configure }
+    const text = `${result.text}\nConfigured hostname: ${host}. Agent: ${agent}.`
+    if (!e.skill.endsWith('inbox') && !e.skill.endsWith('status')) return { text }
     const reviewed = await $.store.get(reviewedKey) ?? 0
     const sync = await $.store.get(key)
     const info = e.skill.endsWith('status')
-      ? `Configured hostname: ${host}. ${status(await $.clock.now())} Last successful local check (Unix ms): ${sync?.checked ?? 'none'}; consecutive failures (capped at 5): ${sync?.failures ?? 0}; sync cursor: ${sync?.cursor ?? 0}.`
+      ? `${status(await $.clock.now())} Last successful local check (Unix ms): ${sync?.checked ?? 'none'}; consecutive failures (capped at 5): ${sync?.failures ?? 0}; sync cursor: ${sync?.cursor ?? 0}.`
       : 'Offer /caprail-reviewed N with the final numeric feed cursor only after a complete summary. Only the user may enter it.'
-    return { text: `${result.text}\nLocal owner review cursor: ${reviewed}. ${info}` }
+    return { text: `${text}\nLocal owner review cursor: ${reviewed}. ${info}` }
   })
 }
